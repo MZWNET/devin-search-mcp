@@ -1,11 +1,7 @@
-# Dependencies
 node_modules/
+dist/
 
-# The reference clone lives here for local porting only; never committed.
-reference/
-
-# Credentials & local secrets (the server stores these outside the repo in
-# ~/.devin-search-mcp, but never let a stray copy in).
+# Credentials & local secrets
 credentials.json
 *.credentials.json
 .env
@@ -16,7 +12,23 @@ npm-debug.log*
 .DS_Store
 .idea/
 .vscode/
-
-# Build output (none expected; kept for safety)
-dist/
 *.tmp
+
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# direnv
+.direnv
+
+# pre-commit
+.pre-commit-config.yaml
+
+# Agents
+.agent/
+.agents/
+.claude/
+.cursor/
+.gemini/
+.github/skills/
