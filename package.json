@@ -1,6 +1,6 @@
 {
   "name": "@mzwing/devin-search-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Devin semantic codebase search and web search CLI and MCP server",
   "keywords": [
     "clerc",
