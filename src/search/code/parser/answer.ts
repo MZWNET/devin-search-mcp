@@ -29,7 +29,7 @@ function parseAnswerRanges(filePath: string, rawRanges: readonly unknown[], refs
     if (!parsed.success) fail('bounds', 'Invalid ANSWER range entry.')
     const start = parsed.output.start ?? parsed.output.start_line
     const end = parsed.output.end ?? parsed.output.end_line
-    if (start === undefined || end === undefined || end < start || end - start > 399) {
+    if (start === undefined || end === undefined || end < start) {
       fail('bounds', 'Invalid ANSWER line range bounds.')
     }
     if (refs.length < maxAnswerRangesTotal) refs.push({ path: filePath, start, end })
@@ -37,7 +37,10 @@ function parseAnswerRanges(filePath: string, rawRanges: readonly unknown[], refs
 }
 
 export function parseStructuredAnswer(args: Record<string, unknown>, maxFiles = maxAnswerFiles): AnswerReference[] {
-  if (typeof args.answer === 'string') return parseXmlAnswer(args.answer, maxFiles)
+  if (typeof args.answer === 'string') {
+    if (args.answer.length > 32_768) fail('bounds', 'Cloud answer exceeded its budget.')
+    return parseXmlBlocks(extractXmlBody(args.answer, true), maxFiles)
+  }
   if (!Array.isArray(args.files) || args.files.length > maxFiles) {
     fail('protocol', 'Invalid code search ANSWER files array.')
   }
@@ -70,21 +73,34 @@ function extractXmlFilePath(header: string): string {
   return filePath
 }
 
+function parsePositiveLineNumber(raw: string): number {
+  if (raw.length === 0 || raw.length > 7 || !isAsciiDigits(raw)) {
+    fail('bounds', 'Invalid XML answer range.')
+  }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < 1) fail('bounds', 'Invalid XML answer range.')
+  return value
+}
+
 function parseXmlRangeBlock(remaining: string): { start: number; end: number; next: string } {
   if (!remaining.startsWith('<range>')) fail('bounds', 'Invalid XML answer range.')
   const closeIdx = remaining.indexOf('</range>', '<range>'.length)
   if (closeIdx < 0) fail('bounds', 'Invalid XML answer range.')
-  const body = remaining.slice('<range>'.length, closeIdx)
+  const body = remaining.slice('<range>'.length, closeIdx).trim()
   const dashIdx = body.indexOf('-')
-  if (dashIdx <= 0) fail('bounds', 'Invalid XML answer range.')
-  const left = body.slice(0, dashIdx)
-  const right = body.slice(dashIdx + 1)
-  if (left.length > 7 || right.length > 7 || !isAsciiDigits(left) || !isAsciiDigits(right)) {
-    fail('bounds', 'Invalid XML answer range.')
+  let start: number
+  let end: number
+  if (dashIdx < 0) {
+    start = parsePositiveLineNumber(body)
+    end = start
+  } else {
+    start = parsePositiveLineNumber(body.slice(0, dashIdx).trim())
+    end = parsePositiveLineNumber(body.slice(dashIdx + 1).trim())
+    if (end < start) fail('bounds', 'Invalid XML answer range.')
   }
   return {
-    start: Number(left),
-    end: Number(right),
+    start,
+    end,
     next: remaining.slice(closeIdx + '</range>'.length).trim(),
   }
 }
@@ -106,13 +122,20 @@ function parseXmlFileBlock(remaining: string): { refs: AnswerReference[]; nextRe
   return { refs, nextRemaining: remaining.slice(closeIdx + '</file>'.length).trim() }
 }
 
-export function parseXmlAnswer(text: string, maxFiles = maxAnswerFiles): AnswerReference[] {
-  if (text.length > 32_768) fail('bounds', 'Cloud answer exceeded its budget.')
+function extractXmlBody(text: string, allowBareFiles: boolean): string {
   const trimmed = text.trim()
-  if (!trimmed.startsWith('<ANSWER>') || !trimmed.endsWith('</ANSWER>')) {
-    fail('protocol', 'Cloud returned no canonical code search answer.')
+  if (trimmed === '<ANSWER/>' || (allowBareFiles && trimmed.length === 0)) return ''
+  const openIdx = text.indexOf('<ANSWER>')
+  const closeIdx = openIdx >= 0 ? text.lastIndexOf('</ANSWER>') : -1
+  if (openIdx >= 0 && closeIdx > openIdx) {
+    return text.slice(openIdx + '<ANSWER>'.length, closeIdx).trim()
   }
-  let remaining = trimmed.slice('<ANSWER>'.length, -'</ANSWER>'.length).trim()
+  if (allowBareFiles && trimmed.startsWith('<file')) return trimmed
+  fail('protocol', 'Cloud returned no canonical code search answer.')
+}
+
+function parseXmlBlocks(xmlBody: string, maxFiles: number): AnswerReference[] {
+  let remaining = xmlBody
   const refs: AnswerReference[] = []
   let fileCount = 0
 
@@ -126,4 +149,9 @@ export function parseXmlAnswer(text: string, maxFiles = maxAnswerFiles): AnswerR
     remaining = block.nextRemaining
   }
   return refs
+}
+
+export function parseXmlAnswer(text: string, maxFiles = maxAnswerFiles): AnswerReference[] {
+  if (text.length > 32_768) fail('bounds', 'Cloud answer exceeded its budget.')
+  return parseXmlBlocks(extractXmlBody(text, false), maxFiles)
 }

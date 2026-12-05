@@ -1,10 +1,10 @@
 # @mzwing/devin-search-mcp
 
-Semantic codebase search and web search powered by Devin SWE-grep, `GetMQuery` / `GetEmbeddings` reranking, [Clerc](https://clerc.so1ve.dev) v2, and [clerc-plugin-mcp](https://github.com/mzwing/clerc-plugin-mcp).
+Semantic codebase search and web search powered by Devin SWE-grep, [Clerc](https://clerc.so1ve.dev) v2, and [clerc-plugin-mcp](https://github.com/mzwing/clerc-plugin-mcp).
 
 Exposes two read-only MCP tools:
 
-- **`devin_code_search`**: multi-turn cloud SWE-grep planning over a local read-only sandbox (system `rg` when available, `.gitignore` and secret filtering, hotspot repo map) followed by line-range verification and cloud `GetMQuery` / `GetEmbeddings` semantic reranking.
+- **`devin_code_search`**: multi-turn cloud SWE-grep planning over a local read-only sandbox (system `rg` when available, `.gitignore` and secret filtering, hotspot repo map) followed by line-range verification.
 - **`devin_web_search`**: Devin cloud web search.
 
 ## Install
@@ -58,7 +58,7 @@ Use `--exclude devin_web_search` if your host already provides built-in web sear
 
 ## Privacy Note
 
-File reads and `rg` searches run locally and read-only, with `.gitignore`d and secret paths excluded. Selected tree structure and matched code snippets are sent to Devin endpoints for planning and semantic reranking.
+File reads and `rg` searches run locally and read-only, with `.gitignore`d and secret paths excluded. Selected tree structure and matched code snippets are sent to Devin endpoints for search planning.
 
 ## Credits
 

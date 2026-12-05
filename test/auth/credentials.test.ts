@@ -71,7 +71,7 @@ describe('resolveCredential', () => {
     ).toThrow(DevinError)
   })
 
-  it('discovers macOS and Linux Devin CLI credentials.toml and desktop state.vscdb', () => {
+  it('discovers Devin CLI credentials.toml and desktop state.vscdb across platforms', () => {
     expect(getCliCredentialCandidates('darwin', '/Users/test')).toEqual([
       '/Users/test/.local/share/devin/credentials.toml',
     ])
@@ -79,6 +79,12 @@ describe('resolveCredential', () => {
       '/home/test/.local/share/devin/credentials.toml',
     ])
     expect(getCliCredentialCandidates('win32', 'C:\\Users\\test')).toEqual([])
+    expect(
+      getDesktopDbCandidates('win32', 'C:\\Users\\test', { APPDATA: 'C:\\Users\\test\\AppData\\Roaming' }),
+    ).toEqual([
+      'C:\\Users\\test\\AppData\\Roaming\\Devin\\User\\globalStorage\\state.vscdb',
+      'C:\\Users\\test\\AppData\\Roaming\\Windsurf\\User\\globalStorage\\state.vscdb',
+    ])
 
     const dir = makeTempDir('devin-auth-cli-')
     const credDir = makeTempDir('devin-auth-empty-')

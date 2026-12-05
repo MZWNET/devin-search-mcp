@@ -1,5 +1,5 @@
 import type { CredentialOptions } from '../../auth/credentials.ts'
-import type { GroupedFileResult, RerankMode } from '../rerank/scoring.ts'
+import type { GroupedFileResult } from './ranking.ts'
 import process from 'node:process'
 import { resolveCredential } from '../../auth/credentials.ts'
 import { getUserJwt } from '../../auth/jwt-cache.ts'
@@ -12,13 +12,11 @@ import { WorkspaceSandbox } from '../../sandbox/workspace.ts'
 import { withDeadline } from '../../shared/abort.ts'
 import { withRemoteSearchLock } from '../../shared/process-lock.ts'
 import { nonEmpty } from '../../shared/text.ts'
-import { rerankFiles } from '../rerank/rerank.ts'
-import { groupVerifiedSnippets } from '../rerank/scoring.ts'
 import { formatSearchOutput, verifyReferences } from './format.ts'
 import { precheckRateLimit } from './gateway.ts'
-import { maxAnswerFiles } from './parser/answer.ts'
 import { runPlanningLoop } from './planner.ts'
 import { buildInitialUserMessage } from './prompt.ts'
+import { groupAndRankFiles } from './ranking.ts'
 
 export interface CodeSearchOptions {
   query: string
@@ -28,7 +26,6 @@ export interface CodeSearchOptions {
   maxTurns?: number
   maxResults?: number
   excludePaths?: readonly string[]
-  rerank?: RerankMode
   signal?: AbortSignal
   credentialOptions?: CredentialOptions
 }
@@ -37,7 +34,6 @@ export interface CodeSearchResult {
   content: string
   files: GroupedFileResult[]
   rgPatterns: string[]
-  rerankEngine: string
   turnsUsed: number
 }
 
@@ -53,8 +49,6 @@ export async function codeSearch(options: CodeSearchOptions): Promise<CodeSearch
   const maxTurns = Math.max(1, Math.min(6, options.maxTurns ?? 4))
   const maxResults = Math.max(1, Math.min(20, options.maxResults ?? 8))
   const treeDepth = Math.max(1, Math.min(6, options.treeDepth ?? 3))
-  const rerankMode: RerankMode = options.rerank ?? 'auto'
-  const candidateLimit = rerankMode === 'off' ? maxResults : Math.min(maxAnswerFiles, maxResults * 2)
 
   const rootDir = options.projectPath ?? nonEmpty(env.DEVIN_SEARCH_WORKSPACE) ?? process.cwd()
   const sandbox = new WorkspaceSandbox(rootDir, options.subPath ?? '', options.excludePaths ?? [])
@@ -74,44 +68,31 @@ export async function codeSearch(options: CodeSearchOptions): Promise<CodeSearch
       executor,
       messages,
       maxTurns,
-      candidateLimit,
+      maxResults,
       env,
       deadlineSignal,
     )
     if (turnState.references === undefined) fail('protocol', 'Devin search returned no final answer.')
 
     const verified = verifyReferences(sandbox, turnState.references, deadlineSignal)
-    const grouped = groupVerifiedSnippets(verified)
-    const reranked = await rerankFiles({
-      query,
-      files: grouped,
-      apiKey: cred.token,
-      userJwt: jwtState.userJwt,
-      apiBaseUrl: jwtState.apiBaseUrl,
-      mode: rerankMode,
-      signal: deadlineSignal,
-    })
-
-    const finalFiles = reranked.files.slice(0, maxResults)
+    const ranked = groupAndRankFiles(verified, query)
+    const finalFiles = ranked.slice(0, maxResults)
     const secrets = [cred.rawToken, cred.token, jwtState.userJwt, sandbox.root]
     const rawText = formatSearchOutput({
       files: finalFiles,
       partial: executor.partial || sandbox.truncatedListing,
       rgPatterns: executor.collectedRgPatterns,
-      rerankEngine: reranked.engine,
       turnsUsed: turnState.turnsUsed,
-      totalVerifiedFiles: grouped.length,
+      totalVerifiedFiles: ranked.length,
       elapsedMs: Date.now() - startedAt,
       treeDepth: repoMap.depth,
       fellBack: repoMap.fellBack,
-      rerankNote: reranked.note,
     })
 
     return {
       content: redactSecrets(rawText, secrets),
       files: finalFiles,
       rgPatterns: executor.collectedRgPatterns,
-      rerankEngine: reranked.engine,
       turnsUsed: turnState.turnsUsed,
     }
   })

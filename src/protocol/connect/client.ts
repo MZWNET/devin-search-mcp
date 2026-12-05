@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { gunzipSync, gzipSync } from 'node:zlib'
+import { gzipSync } from 'node:zlib'
 import { DevinError, fail, isRateLimitStatus, rateLimitMessage } from '../../errors.ts'
 import { checkAborted, sleepWithSignal, withDeadline } from '../../shared/abort.ts'
 import { trimTrailingSlashes } from '../../shared/text.ts'
@@ -67,14 +67,15 @@ export async function unaryProtoRequest(
 
   if (!response.ok) classifyHttpStatus(response.status, pathName)
 
-  const raw = Buffer.from(await response.arrayBuffer())
-  if (response.headers.get('content-encoding')?.toLowerCase() === 'gzip') {
-    try {
-      return gunzipSync(raw, { maxOutputLength: 4 * 1024 * 1024 })
-    } catch {
-      fail('protocol', `Devin ${pathName} returned corrupt gzip body.`)
-    }
+  let raw: Buffer
+  try {
+    raw = Buffer.from(await response.arrayBuffer())
+  } catch (error) {
+    checkAborted(options.signal)
+    if (error instanceof DevinError) throw error
+    fail('protocol', `Devin ${pathName} returned unreadable response body.`)
   }
+  if (raw.length > 4 * 1024 * 1024) fail('bounds', `Devin ${pathName} response exceeded 4 MiB limit.`)
   return raw
 }
 

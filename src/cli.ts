@@ -31,7 +31,7 @@ export function createCli(): Cli {
       mcpCommand({
         globalFlags: false,
         instructions:
-          'Read-only Devin search tools. Use devin_code_search for natural-language semantic codebase exploration with cloud GetMQuery/GetEmbeddings reranking (supports projectPath, subPath, treeDepth, maxTurns, maxResults, excludePaths, rerank). Use devin_web_search for Devin cloud web search.',
+          'Read-only Devin search tools. Use devin_code_search for natural-language semantic codebase exploration (supports projectPath, subPath, treeDepth, maxTurns, maxResults, excludePaths). Use devin_web_search for Devin cloud web search.',
       }),
     ],
   })

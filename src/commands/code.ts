@@ -3,7 +3,7 @@ import { command, Types } from 'clerc'
 import { codeSearch } from '../search/code/code-search.ts'
 
 export const codeCommand = command('code <query>', {
-  description: 'Semantic codebase search powered by Devin SWE-grep and cloud reranking',
+  description: 'Semantic codebase search powered by Devin SWE-grep',
   args: {
     query: {
       type: Types.String({ trim: true, nonEmpty: true, maxLength: 8192 }),
@@ -41,18 +41,13 @@ export const codeCommand = command('code <query>', {
       multiple: true,
       description: 'Extra directory or file glob patterns to exclude; repeatable',
     },
-    rerank: {
-      type: Types.Enum('auto', 'mquery', 'embeddings', 'off'),
-      default: 'auto',
-      description: 'Cloud semantic reranker mode (auto, mquery, embeddings, off)',
-    },
   },
   meta: {
     mcp: {
       name: 'devin_code_search',
       description:
-        'AI-driven semantic codebase search powered by Devin SWE-grep and cloud semantic reranking (GetMQuery / GetEmbeddings). ' +
-        'Executes read-only local rg/readfile/tree commands (no shell, respects .gitignore and excludes secrets), verifies exact line ranges, and reranks relevant code blocks.',
+        'AI-driven semantic codebase search powered by Devin SWE-grep. ' +
+        'Executes read-only local rg/readfile/tree commands (no shell, respects .gitignore and excludes secrets) and verifies exact line ranges.',
       readOnly: true,
       idempotent: true,
       openWorld: false,
@@ -67,7 +62,6 @@ export const codeCommand = command('code <query>', {
       maxTurns: flags.maxTurns,
       maxResults: flags.maxResults,
       excludePaths: flags.excludePaths,
-      rerank: flags.rerank,
     })
     process.stdout.write(`${result.content}\n`)
   },

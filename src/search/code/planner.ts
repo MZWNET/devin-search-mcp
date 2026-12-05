@@ -6,7 +6,7 @@ import type { AnswerReference } from './parser/answer.ts'
 import { DevinError, fail } from '../../errors.ts'
 import { checkAborted } from '../../shared/abort.ts'
 import { requestDevstralTurn } from './gateway.ts'
-import { parseStructuredAnswer, parseXmlAnswer } from './parser/answer.ts'
+import { maxAnswerFiles, parseStructuredAnswer, parseXmlAnswer } from './parser/answer.ts'
 import { parseJsonWithRepair } from './parser/json-repair.ts'
 import { parseToolCallFromText } from './parser/tool-call.ts'
 import { buildSystemPrompt, buildToolDefinitions } from './prompt.ts'
@@ -14,7 +14,24 @@ import { buildSystemPrompt, buildToolDefinitions } from './prompt.ts'
 export interface TurnState {
   references?: AnswerReference[]
   malformedRetries: number
+  execTurnsUsed: number
+  refusedFinalExec: boolean
   turnsUsed: number
+}
+
+interface PlanningContext {
+  executor: SandboxExecutor
+  messages: ChatMessageWire[]
+  maxTurns: number
+  state: TurnState
+  signal: AbortSignal
+}
+
+interface ParsedCloudCall {
+  name: string
+  args: Record<string, unknown>
+  id: string
+  assistantText: string
 }
 
 function steerMalformed(messages: ChatMessageWire[], state: TurnState, reason: string): 'continue' {
@@ -22,26 +39,20 @@ function steerMalformed(messages: ChatMessageWire[], state: TurnState, reason: s
   if (state.malformedRetries > 2) fail('protocol', reason)
   messages.push({
     role: 'user',
-    content: `${reason} Emit valid JSON for restricted_exec or ANSWER now.`,
+    content: `${reason} Re-issue a valid JSON call for restricted_exec or answer now.`,
   })
   return 'continue'
 }
 
 async function dispatchToolCall(
-  name: string,
-  args: Record<string, unknown>,
-  callId: string,
-  rawAssistantText: string,
-  executor: SandboxExecutor,
-  messages: ChatMessageWire[],
-  candidateLimit: number,
+  ctx: PlanningContext,
+  call: ParsedCloudCall,
   isFinal: boolean,
-  state: TurnState,
-  signal: AbortSignal,
 ): Promise<'continue' | 'done'> {
-  if (name === 'ANSWER' || name === 'answer') {
+  const { executor, messages, maxTurns, state, signal } = ctx
+  if (call.name === 'ANSWER' || call.name === 'answer') {
     try {
-      state.references = parseStructuredAnswer(args, candidateLimit)
+      state.references = parseStructuredAnswer(call.args, maxAnswerFiles)
       return 'done'
     } catch (error) {
       if (error instanceof DevinError && (error.code === 'protocol' || error.code === 'bounds')) {
@@ -50,69 +61,77 @@ async function dispatchToolCall(
       throw error
     }
   }
-  if (name !== 'restricted_exec') fail('protocol', `Unsupported tool call requested by cloud: ${name}`)
+  if (call.name !== 'restricted_exec') fail('protocol', `Unsupported tool call requested by cloud: ${call.name}`)
 
-  const wireCall = { id: callId, name, argsJson: JSON.stringify(args) }
+  const wireCall = { id: call.id, name: call.name, argsJson: JSON.stringify(call.args) }
   if (isFinal) {
+    if (state.refusedFinalExec) {
+      fail('bounds', 'Code search exhausted its command budget before returning a final answer.')
+    }
+    state.refusedFinalExec = true
     messages.push(
-      { role: 'assistant', content: rawAssistantText, call: wireCall },
-      { role: 'tool', callId, content: 'No commands executed. Budget exhausted. Call ANSWER now.' },
+      { role: 'assistant', content: call.assistantText, call: wireCall },
+      {
+        role: 'tool',
+        callId: call.id,
+        content: 'No commands executed. Budget exhausted. Call the answer tool now with <ANSWER>...</ANSWER>.',
+      },
     )
     return 'continue'
   }
 
-  const output = await executor.executeBatch(args, signal)
+  const output = await executor.executeBatch(call.args, signal)
+  state.execTurnsUsed += 1
   messages.push(
-    { role: 'assistant', content: rawAssistantText, call: wireCall },
-    { role: 'tool', callId, content: output },
+    { role: 'assistant', content: call.assistantText, call: wireCall },
+    { role: 'tool', callId: call.id, content: output },
   )
+  if (state.execTurnsUsed >= maxTurns) {
+    messages.push({
+      role: 'user',
+      content: 'You have no turns left. Now you MUST provide your final ANSWER using the answer tool.',
+    })
+  }
   return 'continue'
 }
 
 async function processTurnResponse(
+  ctx: PlanningContext,
   decoded: DecodedDevstralStream,
-  executor: SandboxExecutor,
-  messages: ChatMessageWire[],
-  candidateLimit: number,
   isFinal: boolean,
-  state: TurnState,
-  signal: AbortSignal,
 ): Promise<'continue' | 'done'> {
+  const { messages, state } = ctx
   if (decoded.toolCalls.length > 0) {
     const first = decoded.toolCalls[0]
     const parsedArgs = parseJsonWithRepair(first.argsJson)
     if (parsedArgs === undefined) return steerMalformed(messages, state, 'Invalid structured tool arguments.')
     return dispatchToolCall(
-      first.name,
-      parsedArgs,
-      first.id || `call-${state.turnsUsed}`,
-      decoded.text,
-      executor,
-      messages,
-      candidateLimit,
+      ctx,
+      {
+        name: first.name,
+        args: parsedArgs,
+        id: first.id || `call-${state.turnsUsed}`,
+        assistantText: decoded.text,
+      },
       isFinal,
-      state,
-      signal,
     )
   }
 
   const parsed = parseToolCallFromText(decoded.text)
   if (parsed.kind === 'none') {
-    state.references = parseXmlAnswer(decoded.text, candidateLimit)
+    state.references = parseXmlAnswer(decoded.text, maxAnswerFiles)
     return 'done'
   }
   if (parsed.kind === 'malformed') return steerMalformed(messages, state, 'Malformed [TOOL_CALLS] JSON payload.')
   return dispatchToolCall(
-    parsed.name,
-    parsed.args,
-    `call-${state.turnsUsed}`,
-    decoded.text,
-    executor,
-    messages,
-    candidateLimit,
+    ctx,
+    {
+      name: parsed.name,
+      args: parsed.args,
+      id: `call-${state.turnsUsed}`,
+      assistantText: decoded.text,
+    },
     isFinal,
-    state,
-    signal,
   )
 }
 
@@ -122,19 +141,20 @@ export async function runPlanningLoop(
   executor: SandboxExecutor,
   messages: ChatMessageWire[],
   maxTurns: number,
-  candidateLimit: number,
+  maxResults: number,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
 ): Promise<TurnState> {
-  const toolsJson = buildToolDefinitions(candidateLimit, true)
-  const finalToolsJson = buildToolDefinitions(candidateLimit, false)
-  const state: TurnState = { malformedRetries: 0, turnsUsed: 0 }
+  const toolsJson = buildToolDefinitions(true)
+  const finalToolsJson = buildToolDefinitions(false)
+  const state: TurnState = { malformedRetries: 0, execTurnsUsed: 0, refusedFinalExec: false, turnsUsed: 0 }
+  const ctx: PlanningContext = { executor, messages, maxTurns, state, signal }
 
-  for (let turn = 0; turn <= maxTurns; turn++) {
+  for (let step = 0; step < maxTurns + 3; step++) {
     checkAborted(signal)
-    const isFinal = turn >= maxTurns
-    const systemPrompt = buildSystemPrompt(maxTurns, candidateLimit, turn, isFinal)
-    state.turnsUsed = turn + 1
+    const isFinal = state.execTurnsUsed >= maxTurns
+    const systemPrompt = buildSystemPrompt(maxTurns, maxResults, state.execTurnsUsed, isFinal)
+    state.turnsUsed = step + 1
 
     const decoded = await requestDevstralTurn(
       cred,
@@ -145,7 +165,7 @@ export async function runPlanningLoop(
       env,
       signal,
     )
-    const handled = await processTurnResponse(decoded, executor, messages, candidateLimit, isFinal, state, signal)
+    const handled = await processTurnResponse(ctx, decoded, isFinal)
     if (handled === 'done') break
   }
   return state

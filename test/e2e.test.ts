@@ -4,6 +4,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { gzipSync } from 'node:zlib'
 import { Client } from '@modelcontextprotocol/client'
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { describe, expect, it } from 'vitest'
@@ -12,7 +13,6 @@ import { ProtobufWriter } from '../src/protocol/protobuf/writer.ts'
 import { jwtPath } from '../src/protocol/rpc/auth.ts'
 import { rateLimitPath, streamPath } from '../src/protocol/rpc/devstral.ts'
 import { webSearchPath } from '../src/protocol/rpc/metadata.ts'
-import { mQueryPath } from '../src/protocol/rpc/rerank.ts'
 import { connectOkResponse, useMockGateway, useTempDirs } from './helpers.ts'
 
 const execFileAsync = promisify(execFile)
@@ -35,20 +35,15 @@ describe('cli & MCP server integration', () => {
 
     const baseUrl = await startMockGateway((req, _body, res) => {
       if (req.url === jwtPath) {
-        res.writeHead(200).end(new ProtobufWriter().string(1, 'jwt-e2e').build())
-      } else if (req.url === rateLimitPath) {
-        res.writeHead(200).end(new ProtobufWriter().varint(1, 1).build())
-      } else if (req.url === streamPath) {
-        const answer = '[TOOL_CALLS]ANSWER{"files":[{"path":"/codebase/app.ts","ranges":[{"start":1,"end":1}]}]}'
-        res.writeHead(200).end(connectOkResponse(new ProtobufWriter().string(2, answer).build()))
-      } else if (req.url === mQueryPath) {
         res
-          .writeHead(200)
-          .end(
-            new ProtobufWriter()
-              .message(1, new ProtobufWriter().message(1, new ProtobufWriter().varint(1, 1).float32(2, 1)))
-              .build(),
-          )
+          .writeHead(200, { 'content-encoding': 'gzip' })
+          .end(gzipSync(new ProtobufWriter().string(1, 'jwt-e2e').build()))
+      } else if (req.url === rateLimitPath) {
+        res.writeHead(200, { 'content-encoding': 'gzip' }).end(gzipSync(new ProtobufWriter().varint(1, 1).build()))
+      } else if (req.url === streamPath) {
+        const answer =
+          '[TOOL_CALLS]answer[ARGS]{"answer":"<ANSWER><file path=\\"/codebase/app.ts\\"><range>1</range></file></ANSWER>"}'
+        res.writeHead(200).end(connectOkResponse(new ProtobufWriter().string(2, answer).build()))
       } else if (req.url === webSearchPath) {
         res
           .writeHead(200, { 'content-type': 'application/json' })
@@ -82,7 +77,15 @@ describe('cli & MCP server integration', () => {
       const codeTool = tools.find(tool => tool.name === 'devin_code_search')
       const props = codeTool?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined
       expect(props?.query).toMatchObject({ type: 'string', minLength: 1, maxLength: 8192 })
-      expect(props?.rerank).toMatchObject({ enum: ['auto', 'mquery', 'embeddings', 'off'] })
+      expect(Object.keys(props ?? {})).toEqual([
+        'query',
+        'projectPath',
+        'subPath',
+        'treeDepth',
+        'maxTurns',
+        'maxResults',
+        'excludePaths',
+      ])
 
       const codeResult = await client.callTool({
         name: 'devin_code_search',

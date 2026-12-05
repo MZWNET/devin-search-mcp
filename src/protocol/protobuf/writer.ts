@@ -24,14 +24,6 @@ export class ProtobufWriter {
     return this
   }
 
-  float32(field: number, value: number): this {
-    this.writeTag(field, 5)
-    const buf = Buffer.allocUnsafe(4)
-    buf.writeFloatLE(value, 0)
-    this.chunks.push(buf)
-    return this
-  }
-
   bytes(field: number, value: Uint8Array): this {
     this.writeTag(field, 2)
     this.chunks.push(this.rawVarint(value.length), Buffer.from(value))

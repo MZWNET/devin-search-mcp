@@ -1,27 +1,24 @@
-import { Buffer } from 'node:buffer'
 import fs from 'node:fs'
 import path from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { decodeFields, repeatedMessageFields, varintField } from '../../../src/protocol/protobuf/reader.ts'
 import { ProtobufWriter } from '../../../src/protocol/protobuf/writer.ts'
 import { jwtPath } from '../../../src/protocol/rpc/auth.ts'
 import { rateLimitPath, streamPath } from '../../../src/protocol/rpc/devstral.ts'
-import { embeddingsPath, mQueryPath } from '../../../src/protocol/rpc/rerank.ts'
 import { codeSearch } from '../../../src/search/code/code-search.ts'
 import { connectOkResponse, useMockGateway, useTempDirs } from '../../helpers.ts'
 
 const makeTempDir = useTempDirs()
 const startMockGateway = useMockGateway()
 
-describe('codeSearch with cloud semantic reranking', () => {
-  it('promotes semantically relevant files via GetMQuery and redacts secret tokens', async () => {
-    const ws = makeTempDir('devin-code-mquery-')
-    const cacheDir = makeTempDir('devin-cache-mquery-')
+describe('codeSearch', () => {
+  it('executes multi-turn planning, verifies XML answers, demotes noise/tests/lockfiles, and redacts secrets', async () => {
+    const ws = makeTempDir('devin-code-rank-')
+    const cacheDir = makeTempDir('devin-cache-rank-')
     fs.mkdirSync(path.join(ws, 'src'), { recursive: true })
-    fs.writeFileSync(
-      path.join(ws, 'src', 'noise.ts'),
-      'export function unrelatedHelper(): string {\n  return "ok"\n}\n',
-    )
+    fs.mkdirSync(path.join(ws, 'test'), { recursive: true })
+    fs.writeFileSync(path.join(ws, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n')
+    fs.writeFileSync(path.join(ws, 'test', 'auth.test.ts'), 'expect(authenticateToken("x")).toBe(false)\n')
     fs.writeFileSync(
       path.join(ws, 'src', 'auth.ts'),
       'export function authenticateToken(secret: string): boolean {\n  return secret.startsWith("devin")\n}\n',
@@ -30,13 +27,13 @@ describe('codeSearch with cloud semantic reranking', () => {
     let streamTurn = 0
     const baseUrl = await startMockGateway((req, _body, res) => {
       if (req.url === jwtPath) {
-        res.writeHead(200, { 'content-type': 'application/proto' })
-        res.end(new ProtobufWriter().string(1, 'jwt-secret-value').build())
+        res.writeHead(200, { 'content-type': 'application/proto', 'content-encoding': 'gzip' })
+        res.end(gzipSync(new ProtobufWriter().string(1, 'jwt-secret-value').build()))
         return
       }
       if (req.url === rateLimitPath) {
-        res.writeHead(200, { 'content-type': 'application/proto' })
-        res.end(new ProtobufWriter().varint(1, 1).build())
+        res.writeHead(200, { 'content-type': 'application/proto', 'content-encoding': 'gzip' })
+        res.end(gzipSync(new ProtobufWriter().varint(1, 1).build()))
         return
       }
       if (req.url === streamPath) {
@@ -51,27 +48,11 @@ describe('codeSearch with cloud semantic reranking', () => {
             .build()
           res.end(connectOkResponse(msg))
         } else {
-          // Intentionally place noise.ts first so GetMQuery must promote auth.ts
-          const answerArgs = JSON.stringify({
-            files: [
-              { path: '/codebase/src/noise.ts', ranges: [{ start: 1, end: 3 }] },
-              { path: '/codebase/src/auth.ts', ranges: [{ start: 1, end: 3 }] },
-            ],
-          })
-          res.end(
-            connectOkResponse(
-              new ProtobufWriter().string(2, `[TOOL_CALLS]ANSWER${answerArgs} devin-session-token$raw-secret`).build(),
-            ),
-          )
+          const xml =
+            '<ANSWER><file path="/codebase/pnpm-lock.yaml"><range>1-1</range></file><file path="/codebase/test/auth.test.ts"><range>1-1</range></file><file path="/codebase/src/auth.ts"><range>1-3</range></file></ANSWER>'
+          const call = JSON.stringify({ answer: `${xml} devin-session-token$raw-secret` })
+          res.end(connectOkResponse(new ProtobufWriter().string(2, `[TOOL_CALLS]answer[ARGS]${call}`).build()))
         }
-        return
-      }
-      if (req.url === mQueryPath) {
-        const batch = new ProtobufWriter()
-          .message(1, new ProtobufWriter().varint(1, 1).float32(2, 0.12))
-          .message(1, new ProtobufWriter().varint(1, 1).float32(2, 0.94))
-        res.writeHead(200, { 'content-type': 'application/proto' })
-        res.end(new ProtobufWriter().message(1, batch).build())
         return
       }
       res.writeHead(404).end()
@@ -80,30 +61,28 @@ describe('codeSearch with cloud semantic reranking', () => {
     const result = await codeSearch({
       query: 'where token authentication happens',
       projectPath: ws,
-      rerank: 'auto',
       credentialOptions: {
         env: { DEVIN_API_KEY: 'raw-secret', DEVIN_API_BASE: baseUrl, XDG_CACHE_HOME: cacheDir },
       },
     })
 
-    expect(result.rerankEngine).toBe('mquery')
-    expect(result.files.map(file => file.relativePath)).toEqual(['src/auth.ts', 'src/noise.ts'])
+    expect(result.files.map(file => file.relativePath)).toEqual(['src/auth.ts', 'test/auth.test.ts', 'pnpm-lock.yaml'])
     expect(result.content).not.toContain('raw-secret')
     expect(result.content).not.toContain('jwt-secret-value')
-    expect(result.content).toContain('rerank=mquery')
+    expect(result.content).toContain('[meta] turns=2, files=3/3,')
+    expect(result.content).toContain('1: export function authenticateToken')
   })
 
-  it('falls back from GetMQuery to GetEmbeddings and then to local ranking when cloud rerankers fail', async () => {
-    const ws = makeTempDir('devin-code-emb-')
-    const cacheDir = makeTempDir('devin-cache-emb-')
+  it('gives the model a follow-up turn to emit answer after refusing restricted_exec past maxTurns', async () => {
+    const ws = makeTempDir('devin-code-budget-')
+    const cacheDir = makeTempDir('devin-cache-budget-')
     fs.mkdirSync(path.join(ws, 'src'), { recursive: true })
-    fs.writeFileSync(path.join(ws, 'src', 'first.ts'), 'export const first = 1\n')
-    fs.writeFileSync(path.join(ws, 'src', 'second.ts'), 'export const second = 2\n')
+    fs.writeFileSync(path.join(ws, 'src', 'entry.ts'), 'export const entry = true\n')
 
-    let failEmbeddings = false
-    const baseUrl = await startMockGateway((req, body, res) => {
+    let streamTurn = 0
+    const baseUrl = await startMockGateway((req, _body, res) => {
       if (req.url === jwtPath) {
-        res.writeHead(200).end(new ProtobufWriter().string(1, 'jwt-emb').build())
+        res.writeHead(200).end(new ProtobufWriter().string(1, 'jwt-budget').build())
         return
       }
       if (req.url === rateLimitPath) {
@@ -111,56 +90,37 @@ describe('codeSearch with cloud semantic reranking', () => {
         return
       }
       if (req.url === streamPath) {
-        const answer =
-          '[TOOL_CALLS]ANSWER{"files":[{"path":"/codebase/src/first.ts","ranges":[{"start":1,"end":1}]},{"path":"/codebase/src/second.ts","ranges":[{"start":1,"end":1}]}]}'
-        res.writeHead(200).end(connectOkResponse(new ProtobufWriter().string(2, answer).build()))
-        return
-      }
-      if (req.url === mQueryPath) {
-        res.writeHead(500).end()
-        return
-      }
-      if (req.url === embeddingsPath) {
-        if (failEmbeddings) {
-          res.writeHead(500).end()
-          return
-        }
-        const vec = (a: number, b: number): Buffer => {
-          const buf = Buffer.allocUnsafe(8)
-          buf.writeFloatLE(a, 0)
-          buf.writeFloatLE(b, 4)
-          return buf
-        }
-        const reqInner = repeatedMessageFields(decodeFields(body), 1)[0]
-        const isQuery = reqInner !== undefined && varintField(reqInner, 3) === 2
-        const inner = new ProtobufWriter()
-        if (isQuery) {
-          inner.message(1, new ProtobufWriter().bytes(1, vec(1, 0)))
+        streamTurn += 1
+        res.writeHead(200, { 'content-type': 'application/connect+proto' })
+        if (streamTurn <= 2) {
+          const msg = new ProtobufWriter()
+            .string(
+              2,
+              '[TOOL_CALLS]restricted_exec[ARGS]{"command1":{"type":"readfile","file":"/codebase/src/entry.ts","start_line":1,"end_line":5}}',
+            )
+            .build()
+          res.end(connectOkResponse(msg))
         } else {
-          inner.message(1, new ProtobufWriter().bytes(1, vec(0, 1)))
-          inner.message(1, new ProtobufWriter().bytes(1, vec(0.95, 0.05)))
+          const call = JSON.stringify({
+            answer: '<ANSWER><file path="/codebase/src/entry.ts"><range>1-1</range></file></ANSWER>',
+          })
+          res.end(connectOkResponse(new ProtobufWriter().string(2, `[TOOL_CALLS]answer[ARGS]${call}`).build()))
         }
-        res.writeHead(200).end(new ProtobufWriter().message(1, inner).build())
         return
       }
       res.writeHead(404).end()
     })
 
-    const embResult = await codeSearch({
-      query: 'find second',
+    const result = await codeSearch({
+      query: 'find entry constant',
       projectPath: ws,
-      credentialOptions: { env: { DEVIN_API_KEY: 'emb-secret', DEVIN_API_BASE: baseUrl, XDG_CACHE_HOME: cacheDir } },
+      maxTurns: 1,
+      credentialOptions: {
+        env: { DEVIN_API_KEY: 'budget-secret', DEVIN_API_BASE: baseUrl, XDG_CACHE_HOME: cacheDir },
+      },
     })
-    expect(embResult.rerankEngine).toBe('embeddings')
-    expect(embResult.files.map(f => f.relativePath)).toEqual(['src/second.ts', 'src/first.ts'])
 
-    failEmbeddings = true
-    const localResult = await codeSearch({
-      query: 'find second',
-      projectPath: ws,
-      credentialOptions: { env: { DEVIN_API_KEY: 'emb-secret', DEVIN_API_BASE: baseUrl, XDG_CACHE_HOME: cacheDir } },
-    })
-    expect(localResult.rerankEngine).toBe('local')
-    expect(localResult.files).toHaveLength(2)
+    expect(result.turnsUsed).toBe(3)
+    expect(result.files.map(file => file.relativePath)).toEqual(['src/entry.ts'])
   })
 })

@@ -1,14 +1,8 @@
-import { Buffer } from 'node:buffer'
 import { describe, expect, it } from 'vitest'
 import { decodeFields, stringField } from '../../src/protocol/protobuf/reader.ts'
 import { ProtobufWriter } from '../../src/protocol/protobuf/writer.ts'
+import { decodeJwtResponse, encodeJwtRequest } from '../../src/protocol/rpc/auth.ts'
 import { encodeDevstralRequest } from '../../src/protocol/rpc/devstral.ts'
-import {
-  decodeEmbeddingsResponse,
-  decodeMQueryResponse,
-  encodeEmbeddingsRequest,
-  encodeMQueryRequest,
-} from '../../src/protocol/rpc/rerank.ts'
 
 describe('devin protocol messages', () => {
   it('encodes toolsJson on field 3 of GetDevstralStreamRequest', () => {
@@ -23,36 +17,18 @@ describe('devin protocol messages', () => {
     expect(stringField(fields, 3)).toBe('[{"type":"function"}]')
   })
 
-  it('encodes MQuery & Embeddings requests and decodes response scores/vectors', () => {
-    const mQueryReq = encodeMQueryRequest('tok', 'jwt', 'auth flow', [
-      {
-        relativePath: 'src/auth.ts',
-        nodeName: 'resolveCredential',
-        startLine: 10,
-        endLine: 30,
-        snippet: 'export function resolveCredential() {}',
-      },
-    ])
-    const mQueryFields = decodeFields(mQueryReq)
-    expect(stringField(mQueryFields, 3)).toBe('auth flow')
+  it('encodes GetUserJwtRequest and decodes JWT plus optional customApiServerUrl', () => {
+    const req = encodeJwtRequest('devin-session-token$abc')
+    const reqFields = decodeFields(req)
+    expect(reqFields[0]?.field).toBe(1)
+    expect(stringField(decodeFields(reqFields[0].bytes ?? new Uint8Array()), 3)).toBe('devin-session-token$abc')
 
-    const scoreMsg = new ProtobufWriter().varint(1, 1).float32(2, 0.875)
-    const batchMsg = new ProtobufWriter().message(1, scoreMsg)
-    const mQueryResp = new ProtobufWriter().message(1, batchMsg).build()
-    const scores = decodeMQueryResponse(mQueryResp)
-    expect(scores[0]?.status).toBe(1)
-    expect(scores[0]?.score).toBeCloseTo(0.875, 5)
+    const basic = decodeJwtResponse(new ProtobufWriter().string(1, 'jwt-basic').build())
+    expect(basic).toEqual({ userJwt: 'jwt-basic' })
 
-    const embReq = encodeEmbeddingsRequest(['query'], 2)
-    expect(decodeFields(embReq).length).toBeGreaterThan(0)
-
-    const vecBuf = Buffer.allocUnsafe(12)
-    vecBuf.writeFloatLE(1, 0)
-    vecBuf.writeFloatLE(0, 4)
-    vecBuf.writeFloatLE(0.5, 8)
-    const embResp = new ProtobufWriter()
-      .message(1, new ProtobufWriter().message(1, new ProtobufWriter().bytes(1, vecBuf)))
-      .build()
-    expect(decodeEmbeddingsResponse(embResp)).toEqual([[1, 0, 0.5]])
+    const routed = decodeJwtResponse(
+      new ProtobufWriter().string(1, 'jwt-routed').string(2, 'https://tenant.example.com').build(),
+    )
+    expect(routed).toEqual({ userJwt: 'jwt-routed', customApiServerUrl: 'https://tenant.example.com' })
   })
 })

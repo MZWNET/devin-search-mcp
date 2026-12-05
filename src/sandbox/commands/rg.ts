@@ -70,8 +70,9 @@ function buildRgArgs(sandbox: WorkspaceSandbox, pattern: string, targetAbs: stri
 function filterRgStdout(sandbox: WorkspaceSandbox, stdout: string): string {
   const filtered: string[] = []
   for (const rawLine of stdout.split('\n')) {
-    if (rawLine.length === 0) continue
-    const parsed = parseRgMatchLine(rawLine)
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    if (line.length === 0) continue
+    const parsed = parseRgMatchLine(line)
     if (parsed === undefined) continue
     const scoped = sandbox.toScopedFromAbsolute(parsed.filePath)
     // Re-check against sandbox allowlist so ripgrep never exposes ignored or secret files
