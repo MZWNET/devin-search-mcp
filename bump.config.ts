@@ -1,6 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { defineConfig } from 'bumpp'
 
+function runGit(cwd: string, args: string[]) {
+  execFileSync('git', args, { cwd, stdio: 'inherit' })
+}
+
 function runJj(cwd: string, args: string[]) {
   execFileSync('jj', ['--no-pager', ...args], { cwd, stdio: 'inherit' })
 }
@@ -25,7 +29,7 @@ export default defineConfig({
 
     if (!isWorkingCopyClean || !isOnMainLineage) {
       if (state.updatedFiles.length > 0) {
-        execFileSync('git', ['checkout', '--', ...state.updatedFiles], { cwd, stdio: 'inherit' })
+        runGit(cwd, ['checkout', '--', ...state.updatedFiles])
       }
       throw new Error(
         !isWorkingCopyClean
@@ -35,9 +39,12 @@ export default defineConfig({
     }
 
     const tag = `v${state.newVersion}`
-    runJj(cwd, ['commit', '-m', `chore: release ${tag}`])
+    const releaseMessage = `chore: release ${tag}`
+    runJj(cwd, ['commit', '-m', releaseMessage])
     runJj(cwd, ['bookmark', 'set', 'main', '-r', '@-'])
-    runJj(cwd, ['tag', 'set', tag, '-r', '@-'])
-    runJj(cwd, ['git', 'push', '--bookmark', 'exact:main', '--tag', `exact:${tag}`])
+    runJj(cwd, ['git', 'push', '--bookmark', 'exact:main'])
+    runGit(cwd, ['tag', '--annotate', '--message', releaseMessage, tag, 'refs/heads/main'])
+    runGit(cwd, ['push', 'origin', `refs/tags/${tag}`])
+    runJj(cwd, ['git', 'import', '--ignore-working-copy'])
   },
 })
