@@ -10,3 +10,6 @@ overrides:
   typescript: 'catalog:'
 minimumReleaseAgeExclude:
   - clerc-plugin-mcp@0.0.2
+permissions:
+  tsdown:
+    skills: true

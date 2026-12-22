@@ -54,27 +54,27 @@
     "watch": "tsdown --watch"
   },
   "dependencies": {
-    "clerc": "^2.0.0-beta.5",
+    "clerc": "^2.0.0-beta.6",
     "clerc-plugin-mcp": "^0.0.2"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@mzwing/oxc-config": "^0.2.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "bumpp": "^12.3.0",
     "eslint-plugin-slop": "^0.1.3",
     "eslint-plugin-sonarjs": "^4.2.3",
-    "knip": "^6.51.0",
-    "oxfmt": "^0.81.0",
-    "oxlint": "^1.96.0",
-    "oxlint-tsgolint": "^7.0.2009",
-    "tsdown": "^0.23.8",
+    "knip": "^6.57.0",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "tsdown": "^0.23.11",
     "typescript": "catalog:",
-    "valibot": "^1.5.0",
+    "valibot": "^1.6.0",
     "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.26.0"
+  "packageManager": "pnpm@12.30.1"
 }
