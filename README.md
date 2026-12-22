@@ -1,6 +1,6 @@
 # @mzwing/devin-search-mcp
 
-Semantic codebase search and web search powered by Devin SWE-grep, [Clerc](https://clerc.so1ve.dev) v2, and [clerc-plugin-mcp](https://github.com/mzwing/clerc-plugin-mcp).
+Semantic codebase search and web search powered by Devin SWE-grep, [Clerc](https://clerc.so1ve.dev) v2, and [@clerc/plugin-mcp](https://github.com/clercjs/clerc/tree/main/packages/plugin-mcp).
 
 Exposes two read-only MCP tools:
 

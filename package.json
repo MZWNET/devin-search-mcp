@@ -54,8 +54,8 @@
     "watch": "tsdown --watch"
   },
   "dependencies": {
-    "clerc": "^2.0.0-beta.6",
-    "clerc-plugin-mcp": "^0.0.2"
+    "@clerc/plugin-mcp": "^2.0.0-beta.6",
+    "clerc": "^2.0.0-beta.6"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",

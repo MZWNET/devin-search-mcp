@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 import { gzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
+import { DevinError } from '../../../src/errors.ts'
 import { ProtobufWriter } from '../../../src/protocol/protobuf/writer.ts'
 import { jwtPath } from '../../../src/protocol/rpc/auth.ts'
 import { rateLimitPath, streamPath } from '../../../src/protocol/rpc/devstral.ts'
@@ -122,5 +124,17 @@ describe('codeSearch', () => {
 
     expect(result.turnsUsed).toBe(3)
     expect(result.files.map(file => file.relativePath)).toEqual(['src/entry.ts'])
+  })
+
+  it('rejects the filesystem root before enumerating files or calling a gateway', async () => {
+    const fsRoot = path.parse(process.cwd()).root
+    const error: unknown = await codeSearch({
+      query: 'test',
+      projectPath: fsRoot,
+      credentialOptions: { env: {}, homeDir: makeTempDir('devin-empty-home-') },
+    }).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(DevinError)
+    expect(error).toMatchObject({ code: 'path' })
   })
 })

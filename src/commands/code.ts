@@ -1,5 +1,7 @@
+import path from 'node:path'
 import process from 'node:process'
 import { command, Types } from 'clerc'
+import { fail } from '../errors.ts'
 import { codeSearch } from '../search/code/code-search.ts'
 
 export const codeCommand = command('code <query>', {
@@ -15,6 +17,16 @@ export const codeCommand = command('code <query>', {
       type: Types.String({ nonEmpty: true }),
       short: 'p',
       description: 'Absolute path to target repository root (default: cwd or DEVIN_SEARCH_WORKSPACE)',
+      meta: {
+        mcp: {
+          required: true,
+          schema: {
+            type: 'string',
+            minLength: 1,
+            description: 'Absolute path to target repository root',
+          },
+        },
+      },
     },
     subPath: {
       type: Types.String({ nonEmpty: true }),
@@ -54,6 +66,15 @@ export const codeCommand = command('code <query>', {
     },
   },
   run: async ({ args, flags }) => {
+    // @clerc/plugin-mcp sets CLERC_MCP=1 when spawning tool calls
+    if (process.env.CLERC_MCP === '1') {
+      if (flags.projectPath === undefined || flags.projectPath.length === 0) {
+        fail('path', 'projectPath is required when running via MCP.')
+      }
+      if (!path.isAbsolute(flags.projectPath)) {
+        fail('path', `projectPath must be an absolute path when running via MCP: ${flags.projectPath}`)
+      }
+    }
     const result = await codeSearch({
       query: args.query,
       projectPath: flags.projectPath,

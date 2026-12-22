@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import type { Cli } from 'clerc'
 import { cli } from 'clerc'
-import { mcpCommand } from 'clerc-plugin-mcp'
 import pkg from '../package.json' with { type: 'json' }
 import { codeCommand } from './commands/code.ts'
 import { loginCommand } from './commands/login.ts'
 import { logoutCommand } from './commands/logout.ts'
+import { mcpCommand } from './commands/mcp.ts'
 import { statusCommand } from './commands/status.ts'
 import { webCommand } from './commands/web.ts'
 import { DevinError } from './errors.ts'
@@ -22,18 +22,7 @@ export function createCli(): Cli {
       }
       return false
     },
-    commands: [
-      codeCommand,
-      webCommand,
-      loginCommand,
-      logoutCommand,
-      statusCommand,
-      mcpCommand({
-        globalFlags: false,
-        instructions:
-          'Read-only Devin search tools. Use devin_code_search for natural-language semantic codebase exploration (supports projectPath, subPath, treeDepth, maxTurns, maxResults, excludePaths). Use devin_web_search for Devin cloud web search.',
-      }),
-    ],
+    commands: [codeCommand, webCommand, loginCommand, logoutCommand, statusCommand, mcpCommand],
   })
 }
 

@@ -25,6 +25,7 @@ function toPosixRelative(rootAbs: string, targetAbs: string): string {
 
 export class WorkspaceSandbox {
   readonly root: string
+  private readonly realRoot: string
   readonly subPath: string
   readonly excludePaths: readonly string[]
   readonly files: readonly string[]
@@ -35,6 +36,9 @@ export class WorkspaceSandbox {
 
   constructor(rootPath: string, subPath = '', excludePaths: readonly string[] = []) {
     const resolvedRoot = path.resolve(rootPath)
+    if (resolvedRoot === path.parse(resolvedRoot).root) {
+      fail('path', `Refusing to use filesystem root as workspace: ${resolvedRoot}. Pass an explicit projectPath.`)
+    }
     let rootStat: fs.Stats
     try {
       rootStat = fs.lstatSync(resolvedRoot)
@@ -43,6 +47,15 @@ export class WorkspaceSandbox {
     }
     if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
       fail('path', `Workspace path is not a regular directory: ${resolvedRoot}`)
+    }
+    let realRoot: string
+    try {
+      realRoot = fs.realpathSync(resolvedRoot)
+    } catch {
+      fail('path', `Workspace directory does not exist: ${resolvedRoot}`)
+    }
+    if (realRoot === path.parse(realRoot).root) {
+      fail('path', `Refusing to use filesystem root as workspace: ${resolvedRoot}. Pass an explicit projectPath.`)
     }
 
     const cleanedSub = trimSlashes(subPath.replaceAll('\\', '/'))
@@ -54,6 +67,7 @@ export class WorkspaceSandbox {
     }
 
     this.root = resolvedRoot
+    this.realRoot = realRoot
     this.subPath = cleanedSub
     this.excludePaths = excludePaths
 
@@ -61,6 +75,12 @@ export class WorkspaceSandbox {
     this.files = walked.files
     this.fileSet = new Set(walked.files)
     this.truncatedListing = walked.truncated
+  }
+
+  private isContainedRealPath(realPath: string, allowRoot: boolean): boolean {
+    if (allowRoot && realPath === this.realRoot) return true
+    if (!realPath.startsWith(`${this.realRoot}${path.sep}`)) return false
+    return !isForbiddenPath(toPosixRelative(this.realRoot, realPath))
   }
 
   private walkDirectory(
@@ -124,6 +144,15 @@ export class WorkspaceSandbox {
     }
     if (startStat.isSymbolicLink() || !startStat.isDirectory()) {
       fail('path', `Search subdirectory is not a regular directory: ${this.subPath}`)
+    }
+    let realStart: string
+    try {
+      realStart = fs.realpathSync(startAbs)
+    } catch {
+      fail('path', `Search subdirectory not found: ${this.subPath}`)
+    }
+    if (!this.isContainedRealPath(realStart, true)) {
+      fail('path', 'Only a contained non-sensitive workspace subdirectory is allowed.')
     }
 
     const rootRules = loadDirGitignore(this.root, '', [], sandboxLimits.maxGitignoreBytes)
@@ -217,6 +246,15 @@ export class WorkspaceSandbox {
       fail('path', 'Path not found in /codebase.')
     }
     if (stat.isSymbolicLink() || !stat.isFile()) fail('path', 'Symlinks or non-regular files are excluded.')
+    let realFile: string
+    try {
+      realFile = fs.realpathSync(absolute)
+    } catch {
+      fail('path', 'Path not found in /codebase.')
+    }
+    if (!this.isContainedRealPath(realFile, false)) {
+      fail('path', 'Symlinks or non-regular files are excluded.')
+    }
     if (stat.size > sandboxLimits.maxFileBytes) fail('bounds', 'File exceeds 512 KiB read limit.')
     if (stat.size + this.totalReadBytes > sandboxLimits.maxTotalReadBytes) {
       fail('bounds', 'Total file read budget exceeded.')

@@ -33,7 +33,9 @@ describe('cli & MCP server integration', () => {
     const cacheDir = makeTempDir('devin-e2e-cache-')
     fs.writeFileSync(path.join(ws, 'app.ts'), 'export const greeting = "hello mcp"\n')
 
+    let gatewayRequests = 0
     const baseUrl = await startMockGateway((req, _body, res) => {
+      gatewayRequests += 1
       if (req.url === jwtPath) {
         res
           .writeHead(200, { 'content-encoding': 'gzip' })
@@ -55,17 +57,21 @@ describe('cli & MCP server integration', () => {
       }
     })
 
+    const testEnv: Record<string, string> = {
+      ...getDefaultEnvironment(),
+      DEVIN_API_KEY: 'sk-e2e-token',
+      DEVIN_API_BASE: baseUrl,
+      XDG_CACHE_HOME: cacheDir,
+    }
+    delete testEnv.DEVIN_SEARCH_WORKSPACE
+    delete testEnv.CLERC_MCP
+
     const client = new Client({ name: 'test-client', version: '0.0.0' })
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
         args: [cliPath, 'mcp'],
-        env: {
-          ...getDefaultEnvironment(),
-          DEVIN_API_KEY: 'sk-e2e-token',
-          DEVIN_API_BASE: baseUrl,
-          XDG_CACHE_HOME: cacheDir,
-        },
+        env: testEnv,
       }),
     )
 
@@ -76,7 +82,13 @@ describe('cli & MCP server integration', () => {
 
       const codeTool = tools.find(tool => tool.name === 'devin_code_search')
       const props = codeTool?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined
+      expect(codeTool?.inputSchema.required).toEqual(['query', 'projectPath'])
       expect(props?.query).toMatchObject({ type: 'string', minLength: 1, maxLength: 8192 })
+      expect(props?.projectPath).toEqual({
+        type: 'string',
+        minLength: 1,
+        description: 'Absolute path to target repository root',
+      })
       expect(Object.keys(props ?? {})).toEqual([
         'query',
         'projectPath',
@@ -86,6 +98,22 @@ describe('cli & MCP server integration', () => {
         'maxResults',
         'excludePaths',
       ])
+
+      const missingResult = await client.callTool({
+        name: 'devin_code_search',
+        arguments: { query: 'greeting export' },
+      })
+      expect(missingResult.isError).toBe(true)
+      expect((missingResult.content[0] as { text: string }).text).toContain('projectPath')
+      expect(gatewayRequests).toBe(0)
+
+      const relativeResult = await client.callTool({
+        name: 'devin_code_search',
+        arguments: { query: 'greeting export', projectPath: '.' },
+      })
+      expect(relativeResult.isError).toBe(true)
+      expect((relativeResult.content[0] as { text: string }).text).toContain('absolute path')
+      expect(gatewayRequests).toBe(0)
 
       const codeResult = await client.callTool({
         name: 'devin_code_search',
@@ -100,6 +128,12 @@ describe('cli & MCP server integration', () => {
       })
       expect(webResult.isError).toBe(false)
       expect((webResult.content[0] as { text: string }).text).toContain('https://devin.ai')
+
+      const cliResult = await execFileAsync(process.execPath, [cliPath, 'code', 'greeting export'], {
+        cwd: ws,
+        env: testEnv,
+      })
+      expect(cliResult.stdout).toContain('export const greeting = "hello mcp"')
     } finally {
       await client.close()
     }
